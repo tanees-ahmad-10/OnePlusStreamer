@@ -49,6 +49,20 @@ class RtmpStreamingService : Service(), ConnectChecker {
             val mediaProjection = manager.getMediaProjection(RESULT_OK, resultData)
                 ?: throw IllegalStateException("Screen permission was not granted")
             projection = mediaProjection
+
+            // Reuse the same quality preferences as local capture. Values are
+            // read once per session so changing them cannot reconfigure a live encoder.
+            val prefs = getSharedPreferences("streamer_settings", Context.MODE_PRIVATE)
+            val profile = prefs.getString("resolution", "720p") ?: "720p"
+            val (width, height) = when (profile) {
+                "480p" -> 480 to 1067
+                "1080p" -> 1080 to 2400
+                else -> 720 to 1600
+            }
+            val fps = prefs.getInt("fps", 30).coerceIn(15, 60)
+            val bitrateMbps = prefs.getInt("bitrate_mbps", 4).coerceIn(1, 20)
+            val bitrate = bitrateMbps * 1_000_000
+
             val generic = GenericStream(
                 applicationContext,
                 this,
@@ -56,13 +70,13 @@ class RtmpStreamingService : Service(), ConnectChecker {
                 InternalAudioSource(mediaProjection)
             )
             stream = generic
-            generic.getGlInterface().setForceRender(true, 30)
-            val videoReady = generic.prepareVideo(720, 1600, 4_000_000, rotation = 0)
+            generic.getGlInterface().setForceRender(true, fps)
+            val videoReady = generic.prepareVideo(width, height, bitrate, rotation = 0)
             val audioReady = generic.prepareAudio(44_100, true, 128_000, false, false)
             if (!videoReady || !audioReady) throw IllegalStateException("H.264/AAC encoder preparation failed")
             generic.changeVideoSource(ScreenSource(applicationContext, mediaProjection))
             generic.startStream(endpoint)
-            updateNotification("Connecting to YouTube over RTMPS…")
+            updateNotification("Connecting to YouTube • ${profile} • ${fps} FPS")
         } catch (error: Exception) {
             updateNotification("RTMPS failed: ${error.message ?: error.javaClass.simpleName}")
             stopPublishing()
