@@ -106,6 +106,16 @@ private fun StreamerApp(activity: Activity) {
         }
     }
 
+    var pendingRtmpsEndpoint by remember { mutableStateOf("") }
+    val rtmpsProjectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && pendingRtmpsEndpoint.isNotBlank()) {
+            val streamIntent = Intent(activity, com.oneplusstreamer.stream.RtmpStreamingService::class.java)
+                .putExtra(com.oneplusstreamer.stream.RtmpStreamingService.EXTRA_PROJECTION, result.data)
+                .putExtra(com.oneplusstreamer.stream.RtmpStreamingService.EXTRA_ENDPOINT, pendingRtmpsEndpoint)
+            ContextCompat.startForegroundService(activity, streamIntent)
+        }
+    }
+
     fun beginCapture() {
         if (!captureWholeDisplay && selectedPackage.isBlank()) {
             tab = Tab.STUDIO
@@ -162,7 +172,16 @@ private fun StreamerApp(activity: Activity) {
                     recordLocally = value
                     preferences.edit().putBoolean("record_local", value).commit()
                 }, usageAccess,
-                { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, preferences
+                { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, preferences,
+                { server, streamKey ->
+                    val base = server.trim().trimEnd('/')
+                    val secret = streamKey.trim()
+                    if (base.startsWith("rtmps://", ignoreCase = true) && secret.isNotBlank()) {
+                        pendingRtmpsEndpoint = "$base/$secret"
+                        val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        rtmpsProjectionLauncher.launch(manager.createScreenCaptureIntent())
+                    }
+                }
             )
             Tab.SETTINGS -> SettingsScreen(Modifier.padding(padding))
         }
@@ -213,7 +232,8 @@ private fun StudioScreen(
     captureWholeDisplay: Boolean, onCaptureWholeDisplay: (Boolean) -> Unit,
     recordLocally: Boolean, onRecordLocally: (Boolean) -> Unit,
     usageAccess: Boolean, onGrantUsageAccess: () -> Unit,
-    preferences: android.content.SharedPreferences
+    preferences: android.content.SharedPreferences,
+    onStartStream: (String, String) -> Unit
 ) {
     val pages = listOf("Capture", "Setup", "Quality", "Overlays", "Audio")
     var endpoint by remember { mutableStateOf("") }
@@ -264,8 +284,15 @@ private fun StudioScreen(
             "Setup" -> {
                 item { FieldLabel("RTMPS server URL"); OutlinedTextField(endpoint, { endpoint = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("rtmps://a.rtmps.youtube.com/...") }, singleLine = true) }
                 item { FieldLabel("Stream key"); OutlinedTextField(key, { key = it }, modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), placeholder = { Text("Enter stream key") }, singleLine = true) }
-                item { Text("Credentials are currently held only in this screen's memory and are not saved or logged.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-                item { Text("Publishing is not available in this development build.", color = MaterialTheme.colorScheme.error) }
+                item { Text("The stream key is kept only in this screen's memory. Do not share screenshots showing it.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                item {
+                    Button(
+                        onClick = { onStartStream(endpoint, key) },
+                        enabled = endpoint.startsWith("rtmps://", ignoreCase = true) && key.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) { Text("Start YouTube stream") }
+                }
+                item { Text("Screen capture permission is requested before publishing. The first RTMPS milestone streams screen video and supported internal playback audio; live performance must be tested on the IN2019.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
             "Quality" -> {
                 item { FieldLabel("Resolution"); ChoiceRow(listOf("480p", "720p", "1080p"), resolution) { resolution = it } }
