@@ -3,6 +3,8 @@ package com.oneplusstreamer
 import android.app.Activity
 import android.app.AppOpsManager
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -74,6 +76,21 @@ private fun StreamerApp(activity: Activity) {
     var tab by remember { mutableStateOf(Tab.HOME) }
     var studioPage by remember { mutableStateOf("Capture") }
     var captureActive by remember { mutableStateOf(false) }
+    var rtmpStatus by remember { mutableStateOf(preferences.getString("rtmp_status", "Stopped") ?: "Stopped") }
+    var rtmpMessage by remember { mutableStateOf(preferences.getString("rtmp_message", "") ?: "") }
+
+    DisposableEffect(activity) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == com.oneplusstreamer.stream.RtmpStreamingService.ACTION_STATUS) {
+                    rtmpStatus = intent.getStringExtra(com.oneplusstreamer.stream.RtmpStreamingService.EXTRA_STATUS).orEmpty()
+                    rtmpMessage = intent.getStringExtra(com.oneplusstreamer.stream.RtmpStreamingService.EXTRA_MESSAGE).orEmpty()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(activity, receiver, IntentFilter(com.oneplusstreamer.stream.RtmpStreamingService.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { activity.unregisterReceiver(receiver) }
+    }
     val preferences = remember(activity) { activity.getSharedPreferences("streamer_settings", Context.MODE_PRIVATE) }
     var selectedPackage by remember { mutableStateOf(preferences.getString("selected_package", "").orEmpty()) }
     var captureWholeDisplay by remember { mutableStateOf(preferences.getBoolean("capture_whole_display", false)) }
@@ -146,9 +163,13 @@ private fun StreamerApp(activity: Activity) {
             }
         }
     ) { padding ->
-        when (tab) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (rtmpStatus != "Stopped") RtmpStatusPanel(rtmpStatus, rtmpMessage) {
+                activity.startService(Intent(activity, com.oneplusstreamer.stream.RtmpStreamingService::class.java).setAction(com.oneplusstreamer.stream.RtmpStreamingService.ACTION_STOP))
+            }
+            when (tab) {
             Tab.HOME -> HomeScreen(
-                Modifier.padding(padding), captureActive,
+                Modifier, captureActive,
                 targetName = if (captureWholeDisplay) "Entire display" else apps.firstOrNull { it.packageName == selectedPackage }?.label ?: "No app selected",
                 recordLocally = recordLocally,
                 onStart = { beginCapture() },
@@ -159,7 +180,7 @@ private fun StreamerApp(activity: Activity) {
                 onStudio = { tab = Tab.STUDIO; studioPage = "Capture" }
             )
             Tab.STUDIO -> StudioScreen(
-                Modifier.padding(padding), studioPage, { studioPage = it },
+                Modifier, studioPage, { studioPage = it },
                 apps, selectedPackage, { value ->
                     selectedPackage = value
                     preferences.edit().putString("selected_package", value).commit()
@@ -183,7 +204,22 @@ private fun StreamerApp(activity: Activity) {
                     }
                 }
             )
-            Tab.SETTINGS -> SettingsScreen(Modifier.padding(padding))
+            Tab.SETTINGS -> SettingsScreen(Modifier)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RtmpStatusPanel(status: String, message: String, onStop: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("YOUTUBE STREAM", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                Text(status.uppercase(), color = if (status == "Live") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            }
+            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = onStop) { Text(if (status == "Failed") "Dismiss" else "Stop stream") }
         }
     }
 }
