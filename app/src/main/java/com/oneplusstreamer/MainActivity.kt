@@ -176,7 +176,7 @@ private fun HomeScreen(
 ) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 28.dp, bottom = 24.dp)) {
         item {
-            Text("ONEPLUS STREAMER", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text("OP STREAMER", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Text("Your gameplay studio.", style = MaterialTheme.typography.headlineMedium)
             Text("OnePlus 8 IN2019 • Stealth mode", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
