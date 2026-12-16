@@ -150,9 +150,18 @@ private fun StreamerApp(activity: Activity) {
             )
             Tab.STUDIO -> StudioScreen(
                 Modifier.padding(padding), studioPage, { studioPage = it },
-                apps, selectedPackage, { selectedPackage = it },
-                captureWholeDisplay, { captureWholeDisplay = it },
-                recordLocally, { recordLocally = it }, usageAccess,
+                apps, selectedPackage, { value ->
+                    selectedPackage = value
+                    preferences.edit().putString("selected_package", value).commit()
+                },
+                captureWholeDisplay, { value ->
+                    captureWholeDisplay = value
+                    preferences.edit().putBoolean("capture_whole_display", value).commit()
+                },
+                recordLocally, { value ->
+                    recordLocally = value
+                    preferences.edit().putBoolean("record_local", value).commit()
+                }, usageAccess,
                 { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, preferences
             )
             Tab.SETTINGS -> SettingsScreen(Modifier.padding(padding))
@@ -274,7 +283,7 @@ private fun StudioScreen(
                                 .putString("selected_package", selectedPackage)
                                 .putBoolean("capture_whole_display", captureWholeDisplay)
                                 .putBoolean("record_local", recordLocally)
-                                .apply()
+                                .commit()
                             bitrate = mbps.toString()
                             settingsSaved = true
                         },
