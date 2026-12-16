@@ -5,6 +5,7 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.os.Process
@@ -13,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,13 +33,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.oneplusstreamer.capture.CaptureService
 import com.oneplusstreamer.ui.theme.StreamerTheme
 
-data class LaunchableApp(val packageName: String, val label: String)
+data class LaunchableApp(val packageName: String, val label: String, val icon: Drawable)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +63,7 @@ private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
         .mapNotNull { info ->
             val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
             if (packageName == context.packageName) return@mapNotNull null
-            LaunchableApp(packageName, info.loadLabel(context.packageManager).toString())
+            LaunchableApp(packageName, info.loadLabel(context.packageManager).toString(), info.loadIcon(context.packageManager))
         }
         .distinctBy { it.packageName }
         .sortedBy { it.label.lowercase() }
@@ -70,8 +74,10 @@ private fun StreamerApp(activity: Activity) {
     var tab by remember { mutableStateOf(Tab.HOME) }
     var studioPage by remember { mutableStateOf("Capture") }
     var captureActive by remember { mutableStateOf(false) }
-    var selectedPackage by remember { mutableStateOf("") }
-    var recordLocally by remember { mutableStateOf(true) }
+    val preferences = remember(activity) { activity.getSharedPreferences("streamer_settings", Context.MODE_PRIVATE) }
+    var selectedPackage by remember { mutableStateOf(preferences.getString("selected_package", "").orEmpty()) }
+    var captureWholeDisplay by remember { mutableStateOf(preferences.getBoolean("capture_whole_display", false)) }
+    var recordLocally by remember { mutableStateOf(preferences.getBoolean("record_local", true)) }
     var usageAccess by remember { mutableStateOf(hasUsageAccess(activity)) }
     val apps = remember(activity) { loadLaunchableApps(activity) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -86,22 +92,27 @@ private fun StreamerApp(activity: Activity) {
 
     val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val prefs = activity.getSharedPreferences("streamer_settings", Context.MODE_PRIVATE)
+            val target = if (captureWholeDisplay) "" else selectedPackage
             val intent = Intent(activity, CaptureService::class.java)
                 .putExtra(CaptureService.EXTRA_RESULT, result.data)
-                .putExtra(CaptureService.EXTRA_TARGET_PACKAGE, selectedPackage)
+                .putExtra(CaptureService.EXTRA_TARGET_PACKAGE, target)
                 .putExtra(CaptureService.EXTRA_RECORD_LOCAL, recordLocally)
+                .putExtra(CaptureService.EXTRA_RESOLUTION, prefs.getString("resolution", "720p") ?: "720p")
+                .putExtra(CaptureService.EXTRA_FPS, prefs.getInt("fps", 30))
+                .putExtra(CaptureService.EXTRA_BITRATE, prefs.getInt("bitrate_mbps", 4))
             ContextCompat.startForegroundService(activity, intent)
             captureActive = true
         }
     }
 
     fun beginCapture() {
-        if (selectedPackage.isBlank()) {
+        if (!captureWholeDisplay && selectedPackage.isBlank()) {
             tab = Tab.STUDIO
             studioPage = "Capture"
             return
         }
-        if (!hasUsageAccess(activity)) {
+        if (!captureWholeDisplay && !hasUsageAccess(activity)) {
             usageAccess = false
             activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             return
@@ -128,7 +139,7 @@ private fun StreamerApp(activity: Activity) {
         when (tab) {
             Tab.HOME -> HomeScreen(
                 Modifier.padding(padding), captureActive,
-                targetName = apps.firstOrNull { it.packageName == selectedPackage }?.label ?: "No app selected",
+                targetName = if (captureWholeDisplay) "Entire display" else apps.firstOrNull { it.packageName == selectedPackage }?.label ?: "No app selected",
                 recordLocally = recordLocally,
                 onStart = { beginCapture() },
                 onStop = {
@@ -140,8 +151,9 @@ private fun StreamerApp(activity: Activity) {
             Tab.STUDIO -> StudioScreen(
                 Modifier.padding(padding), studioPage, { studioPage = it },
                 apps, selectedPackage, { selectedPackage = it },
+                captureWholeDisplay, { captureWholeDisplay = it },
                 recordLocally, { recordLocally = it }, usageAccess,
-                { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, preferences
             )
             Tab.SETTINGS -> SettingsScreen(Modifier.padding(padding))
         }
@@ -189,15 +201,18 @@ private fun HomeScreen(
 private fun StudioScreen(
     modifier: Modifier, page: String, onPage: (String) -> Unit,
     apps: List<LaunchableApp>, selectedPackage: String, onSelectPackage: (String) -> Unit,
+    captureWholeDisplay: Boolean, onCaptureWholeDisplay: (Boolean) -> Unit,
     recordLocally: Boolean, onRecordLocally: (Boolean) -> Unit,
-    usageAccess: Boolean, onGrantUsageAccess: () -> Unit
+    usageAccess: Boolean, onGrantUsageAccess: () -> Unit,
+    preferences: android.content.SharedPreferences
 ) {
     val pages = listOf("Capture", "Setup", "Quality", "Overlays", "Audio")
     var endpoint by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
-    var resolution by remember { mutableStateOf("720p") }
-    var fps by remember { mutableStateOf("30") }
-    var bitrate by remember { mutableStateOf("4") }
+    var resolution by remember { mutableStateOf(preferences.getString("resolution", "720p") ?: "720p") }
+    var fps by remember { mutableStateOf(preferences.getInt("fps", 30).toString()) }
+    var bitrate by remember { mutableStateOf(preferences.getInt("bitrate_mbps", 4).toString()) }
+    var settingsSaved by remember { mutableStateOf(false) }
     var overlayText by remember { mutableStateOf("YOUR CHANNEL") }
     var mic by remember { mutableStateOf(false) }
     var internalAudio by remember { mutableStateOf(true) }
@@ -213,27 +228,29 @@ private fun StudioScreen(
         }
         when (page) {
             "Capture" -> {
-                item { FieldLabel("Capture only this application") }
-                item {
-                    OutlinedButton(onClick = { appPickerOpen = true }, modifier = Modifier.fillMaxWidth().height(54.dp)) {
-                        Text("$selectedLabel  ▾")
+                item { FieldLabel("Capture source") }
+                item { SettingToggle("Capture entire display", "Record everything visible on screen. No app foreground filtering.", captureWholeDisplay, onCaptureWholeDisplay) }
+                if (!captureWholeDisplay) {
+                    item {
+                        OutlinedButton(onClick = { appPickerOpen = true }, modifier = Modifier.fillMaxWidth().height(58.dp)) {
+                            Text("$selectedLabel  ▾")
+                        }
+                        if (selectedPackage.isNotBlank()) Text(selectedPackage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (selectedPackage.isNotBlank()) Text(selectedPackage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                }
-                item {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Usage Access", style = MaterialTheme.typography.titleMedium)
-                            Text(if (usageAccess) "Granted — app foreground detection is ready." else "Required to detect when you leave the selected game.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            OutlinedButton(onClick = onGrantUsageAccess, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (usageAccess) "Open Usage Access settings" else "Grant Usage Access")
+                    item {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Usage Access", style = MaterialTheme.typography.titleMedium)
+                                Text(if (usageAccess) "Granted — app foreground detection is ready." else "Required to pause recording when you leave the selected app.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                OutlinedButton(onClick = onGrantUsageAccess, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (usageAccess) "Open Usage Access settings" else "Grant Usage Access")
+                                }
                             }
                         }
                     }
                 }
-                item { SettingToggle("Save local recording", "Save selected-app footage as MP4 in Movies/OnePlusStreamer.", recordLocally, onRecordLocally) }
-                item { MetricCard("Background behaviour", "Pause automatically", "Recording resumes when the selected app returns to foreground") }
-                item { Text("The recording excludes time spent outside the selected app. Android 11 still captures the display internally; non-target frames are discarded before they are written.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                item { SettingToggle("Save local recording", "Save MP4 in Movies/OnePlusStreamer.", recordLocally, onRecordLocally) }
+                item { MetricCard("Capture mode", if (captureWholeDisplay) "Entire display" else "Selected app", if (captureWholeDisplay) "All visible screen content is recorded." else "Recording pauses outside the selected app.") }
             }
             "Setup" -> {
                 item { FieldLabel("RTMPS server URL"); OutlinedTextField(endpoint, { endpoint = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("rtmps://a.rtmps.youtube.com/...") }, singleLine = true) }
@@ -245,7 +262,26 @@ private fun StudioScreen(
                 item { FieldLabel("Resolution"); ChoiceRow(listOf("480p", "720p", "1080p"), resolution) { resolution = it } }
                 item { FieldLabel("Frame rate"); ChoiceRow(listOf("30", "60"), fps) { fps = it } }
                 item { FieldLabel("Bitrate (Mbps)"); OutlinedTextField(bitrate, { bitrate = it.filter(Char::isDigit).take(2) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true) }
-                item { Text("Selected values are UI configuration only. Device encoder support and sustained thermals have not yet been measured.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                item { Text("These values are applied to the hardware encoder when the next capture starts. 1080p and 60 FPS depend on encoder support and sustained thermals.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                item {
+                    Button(
+                        onClick = {
+                            val mbps = bitrate.toIntOrNull()?.coerceIn(1, 20) ?: 4
+                            preferences.edit()
+                                .putString("resolution", resolution)
+                                .putInt("fps", fps.toIntOrNull()?.coerceIn(15, 60) ?: 30)
+                                .putInt("bitrate_mbps", mbps)
+                                .putString("selected_package", selectedPackage)
+                                .putBoolean("capture_whole_display", captureWholeDisplay)
+                                .putBoolean("record_local", recordLocally)
+                                .apply()
+                            bitrate = mbps.toString()
+                            settingsSaved = true
+                        },
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) { Text("Save settings") }
+                }
+                if (settingsSaved) item { Text("Settings saved. They will be used for the next capture.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
             }
             "Overlays" -> {
                 item { FieldLabel("Text overlay"); OutlinedTextField(overlayText, { overlayText = it }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
@@ -271,6 +307,11 @@ private fun StudioScreen(
                             Modifier.fillMaxWidth().clickable { onSelectPackage(app.packageName); appPickerOpen = false }.padding(vertical = 10.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Image(
+                                bitmap = remember(app.icon) { app.icon.toBitmap(width = 48, height = 48).asImageBitmap() },
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp)
+                            )
                             RadioButton(selected = selectedPackage == app.packageName, onClick = { onSelectPackage(app.packageName); appPickerOpen = false })
                             Column(Modifier.padding(start = 8.dp)) {
                                 Text(app.label, style = MaterialTheme.typography.bodyLarge)
