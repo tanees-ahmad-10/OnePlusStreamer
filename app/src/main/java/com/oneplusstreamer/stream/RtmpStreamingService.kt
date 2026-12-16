@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.util.Log
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
+import com.pedro.encoder.input.sources.audio.MicrophoneSource
 import com.pedro.encoder.input.sources.video.NoVideoSource
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.generic.GenericStream
@@ -69,14 +70,17 @@ class RtmpStreamingService : Service(), ConnectChecker {
                 applicationContext,
                 this,
                 NoVideoSource(),
-                InternalAudioSource(mediaProjection)
+                MicrophoneSource()
             )
             stream = generic
             generic.getGlInterface().setForceRender(true, fps)
             val videoReady = generic.prepareVideo(width, height, bitrate, rotation = 0)
             val audioReady = generic.prepareAudio(44_100, true, 128_000, false, false)
             if (!videoReady || !audioReady) throw IllegalStateException("H.264/AAC encoder preparation failed")
+            // RootEncoder's screen flow prepares encoders first, then swaps in
+            // MediaProjection-backed sources after the user grants permission.
             generic.changeVideoSource(ScreenSource(applicationContext, mediaProjection))
+            generic.changeAudioSource(InternalAudioSource(mediaProjection))
             setStatus("Connecting", "Connecting to YouTube • ${profile} • ${fps} FPS")
             generic.startStream(endpoint)
             updateNotification("Connecting to YouTube • ${profile} • ${fps} FPS")
