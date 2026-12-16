@@ -54,6 +54,9 @@ class CaptureService : Service() {
     @Volatile private var monitorThread: Thread? = null
     private var targetPackage = ""
     private var recordLocal = false
+    private var requestedResolution = "720p"
+    private var requestedFps = 30
+    private var requestedBitrateMbps = 4
     private var pauseStartNs = 0L
     private var pausedDurationUs = 0L
     private var firstPresentationTimeUs = -1L
@@ -80,6 +83,9 @@ class CaptureService : Service() {
         }
         targetPackage = intent?.getStringExtra(EXTRA_TARGET_PACKAGE).orEmpty()
         recordLocal = intent?.getBooleanExtra(EXTRA_RECORD_LOCAL, false) ?: false
+        requestedResolution = intent?.getStringExtra(EXTRA_RESOLUTION) ?: "720p"
+        requestedFps = intent?.getIntExtra(EXTRA_FPS, 30)?.coerceIn(15, 60) ?: 30
+        requestedBitrateMbps = intent?.getIntExtra(EXTRA_BITRATE, 4)?.coerceIn(1, 20) ?: 4
         startCapture(data)
         return START_NOT_STICKY
     }
@@ -94,12 +100,18 @@ class CaptureService : Service() {
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-            val width = metrics.widthPixels.coerceAtMost(1280)
-            val height = metrics.heightPixels.coerceAtMost(720)
+            val targetLongEdge = when (requestedResolution) {
+                "480p" -> 854
+                "1080p" -> 1920
+                else -> 1280
+            }
+            val scale = minOf(1f, targetLongEdge.toFloat() / maxOf(metrics.widthPixels, metrics.heightPixels).toFloat())
+            val width = ((metrics.widthPixels * scale).toInt() / 2 * 2).coerceAtLeast(2)
+            val height = ((metrics.heightPixels * scale).toInt() / 2 * 2).coerceAtLeast(2)
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_BIT_RATE, requestedBitrateMbps * 1_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, requestedFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
@@ -311,6 +323,9 @@ class CaptureService : Service() {
         const val EXTRA_RESULT = "projection_result"
         const val EXTRA_TARGET_PACKAGE = "target_package"
         const val EXTRA_RECORD_LOCAL = "record_local"
+        const val EXTRA_RESOLUTION = "resolution"
+        const val EXTRA_FPS = "fps"
+        const val EXTRA_BITRATE = "bitrate_mbps"
         private const val NOTIFICATION_ID = 41
         private const val RESULT_OK = -1
     }
