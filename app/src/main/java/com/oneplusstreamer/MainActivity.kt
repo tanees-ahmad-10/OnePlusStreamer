@@ -1,16 +1,22 @@
 package com.oneplusstreamer
 
 import android.app.Activity
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -25,8 +31,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.oneplusstreamer.capture.CaptureService
 import com.oneplusstreamer.ui.theme.StreamerTheme
+
+data class LaunchableApp(val packageName: String, val label: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,18 +48,68 @@ class MainActivity : ComponentActivity() {
 
 private enum class Tab(val label: String) { HOME("Home"), STUDIO("Studio"), SETTINGS("Settings") }
 
+private fun hasUsageAccess(context: Context): Boolean {
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    return appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName) == AppOpsManager.MODE_ALLOWED
+}
+
+private fun loadLaunchableApps(context: Context): List<LaunchableApp> {
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return context.packageManager.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+        .mapNotNull { info ->
+            val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+            if (packageName == context.packageName) return@mapNotNull null
+            LaunchableApp(packageName, info.loadLabel(context.packageManager).toString())
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
+}
+
 @Composable
 private fun StreamerApp(activity: Activity) {
     var tab by remember { mutableStateOf(Tab.HOME) }
-    var studioPage by remember { mutableStateOf("Setup") }
+    var studioPage by remember { mutableStateOf("Capture") }
     var captureActive by remember { mutableStateOf(false) }
+    var selectedPackage by remember { mutableStateOf("") }
+    var recordLocally by remember { mutableStateOf(true) }
+    var usageAccess by remember { mutableStateOf(hasUsageAccess(activity)) }
+    val apps = remember(activity) { loadLaunchableApps(activity) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) usageAccess = hasUsageAccess(activity)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val intent = Intent(activity, CaptureService::class.java).putExtra(CaptureService.EXTRA_RESULT, result.data)
+            val intent = Intent(activity, CaptureService::class.java)
+                .putExtra(CaptureService.EXTRA_RESULT, result.data)
+                .putExtra(CaptureService.EXTRA_TARGET_PACKAGE, selectedPackage)
+                .putExtra(CaptureService.EXTRA_RECORD_LOCAL, recordLocally)
             ContextCompat.startForegroundService(activity, intent)
             captureActive = true
         }
     }
+
+    fun beginCapture() {
+        if (selectedPackage.isBlank()) {
+            tab = Tab.STUDIO
+            studioPage = "Capture"
+            return
+        }
+        if (!hasUsageAccess(activity)) {
+            usageAccess = false
+            activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            return
+        }
+        val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(manager.createScreenCaptureIntent())
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -67,24 +128,31 @@ private fun StreamerApp(activity: Activity) {
         when (tab) {
             Tab.HOME -> HomeScreen(
                 Modifier.padding(padding), captureActive,
-                onStart = {
-                    val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    projectionLauncher.launch(manager.createScreenCaptureIntent())
-                },
+                targetName = apps.firstOrNull { it.packageName == selectedPackage }?.label ?: "No app selected",
+                recordLocally = recordLocally,
+                onStart = { beginCapture() },
                 onStop = {
                     activity.startService(Intent(activity, CaptureService::class.java).setAction(CaptureService.ACTION_STOP))
                     captureActive = false
                 },
-                onStudio = { tab = Tab.STUDIO }
+                onStudio = { tab = Tab.STUDIO; studioPage = "Capture" }
             )
-            Tab.STUDIO -> StudioScreen(Modifier.padding(padding), studioPage, { studioPage = it })
+            Tab.STUDIO -> StudioScreen(
+                Modifier.padding(padding), studioPage, { studioPage = it },
+                apps, selectedPackage, { selectedPackage = it },
+                recordLocally, { recordLocally = it }, usageAccess,
+                { activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            )
             Tab.SETTINGS -> SettingsScreen(Modifier.padding(padding))
         }
     }
 }
 
 @Composable
-private fun HomeScreen(modifier: Modifier, active: Boolean, onStart: () -> Unit, onStop: () -> Unit, onStudio: () -> Unit) {
+private fun HomeScreen(
+    modifier: Modifier, active: Boolean, targetName: String, recordLocally: Boolean,
+    onStart: () -> Unit, onStop: () -> Unit, onStudio: () -> Unit
+) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 28.dp, bottom = 24.dp)) {
         item {
             Text("ONEPLUS STREAMER", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -96,31 +164,35 @@ private fun HomeScreen(modifier: Modifier, active: Boolean, onStart: () -> Unit,
                 Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("SESSION STATUS", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        AssistChip(onClick = {}, label = { Text(if (active) "CAPTURE TEST" else "OFFLINE") })
+                        AssistChip(onClick = {}, label = { Text(if (active) "CAPTURING" else "OFFLINE") })
                     }
-                    Text(if (active) "Screen capture active" else "Ready when you are", style = MaterialTheme.typography.titleLarge)
-                    Text(if (active) "The encoder is being tested locally. No stream is being sent to YouTube yet." else "Configure your destination and quality before connecting the publishing engine.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (active) "Capture session active" else "Ready when you are", style = MaterialTheme.typography.titleLarge)
+                    Text("Target: $targetName", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (recordLocally) "Local MP4 recording enabled" else "Capture only — local recording disabled", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Button(onClick = if (active) onStop else onStart, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Text(if (active) "Stop capture test" else "Test screen capture")
+                        Text(if (active) "Stop capture" else "Start capture")
                     }
-                    TextButton(onClick = onStudio) { Text("Open Studio settings") }
+                    TextButton(onClick = onStudio) { Text("Capture settings") }
                 }
             }
         }
-        item { SectionTitle("SYSTEM CHECK") }
-        item { MetricCard("Capture", "MediaProjection permission required", "Android screen capture") }
-        item { MetricCard("Video", "Hardware H.264", "Encoder capability detection pending") }
-        item { MetricCard("Publishing", "Not connected", "RTMPS transport is not implemented yet") }
-        item { MetricCard("Thermals", "Monitoring pending", "No temperature threshold is assumed") }
-        item {
-            Text("Capture test only. This build does not publish a live stream.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
-        }
+        item { SectionTitle("CAPTURE BEHAVIOUR") }
+        item { MetricCard("Selected app", targetName, "Only write frames while this app is foreground") }
+        item { MetricCard("Background handling", "Auto-pause", "Leaving the selected app pauses the local recording") }
+        item { MetricCard("Local storage", if (recordLocally) "MP4 enabled" else "Disabled", "Movies/OnePlusStreamer") }
+        item { MetricCard("Publishing", "Not connected", "RTMPS transport is a separate feature") }
+        item { Text("Android 11 uses display capture. Frames are discarded outside the selected app; this is not native per-window capture.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
 @Composable
-private fun StudioScreen(modifier: Modifier, page: String, onPage: (String) -> Unit) {
-    val pages = listOf("Setup", "Quality", "Overlays", "Audio")
+private fun StudioScreen(
+    modifier: Modifier, page: String, onPage: (String) -> Unit,
+    apps: List<LaunchableApp>, selectedPackage: String, onSelectPackage: (String) -> Unit,
+    recordLocally: Boolean, onRecordLocally: (Boolean) -> Unit,
+    usageAccess: Boolean, onGrantUsageAccess: () -> Unit
+) {
+    val pages = listOf("Capture", "Setup", "Quality", "Overlays", "Audio")
     var endpoint by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var resolution by remember { mutableStateOf("720p") }
@@ -129,18 +201,44 @@ private fun StudioScreen(modifier: Modifier, page: String, onPage: (String) -> U
     var overlayText by remember { mutableStateOf("YOUR CHANNEL") }
     var mic by remember { mutableStateOf(false) }
     var internalAudio by remember { mutableStateOf(true) }
+    var appPickerOpen by remember { mutableStateOf(false) }
+    val selectedLabel = apps.firstOrNull { it.packageName == selectedPackage }?.label ?: "Choose an app"
+
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 26.dp, bottom = 24.dp)) {
         item { Text("STUDIO", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge); Text("Stream configuration", style = MaterialTheme.typography.headlineMedium) }
         item {
-            ScrollableTabRow(selectedTabIndex = pages.indexOf(page), containerColor = MaterialTheme.colorScheme.background, edgePadding = 0.dp) {
+            ScrollableTabRow(selectedTabIndex = pages.indexOf(page).coerceAtLeast(0), containerColor = MaterialTheme.colorScheme.background, edgePadding = 0.dp) {
                 pages.forEach { p -> Tab(selected = page == p, onClick = { onPage(p) }, text = { Text(p) }) }
             }
         }
         when (page) {
+            "Capture" -> {
+                item { FieldLabel("Capture only this application") }
+                item {
+                    OutlinedButton(onClick = { appPickerOpen = true }, modifier = Modifier.fillMaxWidth().height(54.dp)) {
+                        Text("$selectedLabel  ▾")
+                    }
+                    if (selectedPackage.isNotBlank()) Text(selectedPackage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Usage Access", style = MaterialTheme.typography.titleMedium)
+                            Text(if (usageAccess) "Granted — app foreground detection is ready." else "Required to detect when you leave the selected game.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(onClick = onGrantUsageAccess, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (usageAccess) "Open Usage Access settings" else "Grant Usage Access")
+                            }
+                        }
+                    }
+                }
+                item { SettingToggle("Save local recording", "Save selected-app footage as MP4 in Movies/OnePlusStreamer.", recordLocally, onRecordLocally) }
+                item { MetricCard("Background behaviour", "Pause automatically", "Recording resumes when the selected app returns to foreground") }
+                item { Text("The recording excludes time spent outside the selected app. Android 11 still captures the display internally; non-target frames are discarded before they are written.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+            }
             "Setup" -> {
                 item { FieldLabel("RTMPS server URL"); OutlinedTextField(endpoint, { endpoint = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("rtmps://a.rtmps.youtube.com/...") }, singleLine = true) }
                 item { FieldLabel("Stream key"); OutlinedTextField(key, { key = it }, modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), placeholder = { Text("Enter stream key") }, singleLine = true) }
-                item { Text("Credentials are currently held only in this screen's memory and are not saved or logged. Secure persistent storage is still to be added.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                item { Text("Credentials are currently held only in this screen's memory and are not saved or logged.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
                 item { Text("Publishing is not available in this development build.", color = MaterialTheme.colorScheme.error) }
             }
             "Quality" -> {
@@ -161,6 +259,30 @@ private fun StudioScreen(modifier: Modifier, page: String, onPage: (String) -> U
             }
         }
     }
+
+    if (appPickerOpen) {
+        AlertDialog(
+            onDismissRequest = { appPickerOpen = false },
+            title = { Text("Choose capture app") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                    items(apps, key = { it.packageName }) { app ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onSelectPackage(app.packageName); appPickerOpen = false }.padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = selectedPackage == app.packageName, onClick = { onSelectPackage(app.packageName); appPickerOpen = false })
+                            Column(Modifier.padding(start = 8.dp)) {
+                                Text(app.label, style = MaterialTheme.typography.bodyLarge)
+                                Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { appPickerOpen = false }) { Text("Done") } }
+        )
+    }
 }
 
 @Composable
@@ -168,10 +290,9 @@ private fun SettingsScreen(modifier: Modifier) {
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 28.dp, bottom = 24.dp)) {
         item { Text("SETTINGS", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge); Text("Preferences & diagnostics", style = MaterialTheme.typography.headlineMedium) }
         item { MetricCard("Device target", "OnePlus 8 IN2019", "Android 11 • Snapdragon 865") }
-        item { MetricCard("Screen awake", "Not yet connected", "Will be held only during active publishing") }
-        item { MetricCard("Session history", "No sessions recorded", "Local statistics storage is pending") }
-        item { MetricCard("Privacy", "No credentials logged", "No screen or audio recordings are stored") }
-        item { Text("Build 1.0.0 • Development foundation", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { MetricCard("Local recordings", "Movies/OnePlusStreamer", "MP4 files are stored in shared device storage") }
+        item { MetricCard("Privacy", "Target-app filtering", "Frames outside the selected app are not saved") }
+        item { Text("Build 1.1.0 • App capture and local recording", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
