@@ -128,4 +128,4 @@ Store a concise local record per session: start/end time, duration, selected res
 
 ## Development status
 
-V1 requirements and architecture are documented. This repository does not yet contain a complete Android implementation. Streaming, RTMPS transport, audio capture, overlay composition, adaptive thermal behavior and on-device validation remain to be implemented and tested.
+An initial Android project has been added: Kotlin/Compose Material 3 UI, AMOLED theme, Home/Studio/Settings navigation, setup/quality/audio/overlay configuration screens, Android manifest, MediaProjection consent flow, foreground capture service, and a GitHub Actions debug-APK build workflow. The current capture service is a local encoder smoke-test only: it drains H.264 output and does not publish to YouTube. RTMPS transport, AAC/internal audio and microphone capture, secure persistent credential storage, image overlay import/composition, thermal adaptation, session history, and IN2019 device validation are still outstanding. The first CI build is running; do not treat this commit as a verified APK until that workflow succeeds.
