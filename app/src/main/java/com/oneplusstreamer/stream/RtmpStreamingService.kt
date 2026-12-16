@@ -10,6 +10,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
 import com.pedro.encoder.input.sources.video.NoVideoSource
@@ -31,6 +32,7 @@ class RtmpStreamingService : Service(), ConnectChecker {
             stopPublishing()
             return START_NOT_STICKY
         }
+        setStatus("Preparing", "Preparing screen capture and encoder…")
         startForeground(NOTIFICATION_ID, notification("Preparing RTMPS connection…"))
         val endpoint = intent?.getStringExtra(EXTRA_ENDPOINT).orEmpty()
         val resultData = if (Build.VERSION.SDK_INT >= 33) {
@@ -75,23 +77,41 @@ class RtmpStreamingService : Service(), ConnectChecker {
             val audioReady = generic.prepareAudio(44_100, true, 128_000, false, false)
             if (!videoReady || !audioReady) throw IllegalStateException("H.264/AAC encoder preparation failed")
             generic.changeVideoSource(ScreenSource(applicationContext, mediaProjection))
+            setStatus("Connecting", "Connecting to YouTube • ${profile} • ${fps} FPS")
             generic.startStream(endpoint)
             updateNotification("Connecting to YouTube • ${profile} • ${fps} FPS")
         } catch (error: Exception) {
-            updateNotification("RTMPS failed: ${error.message ?: error.javaClass.simpleName}")
-            stopPublishing()
+            val detail = error.message ?: error.javaClass.simpleName
+            Log.e(TAG, "RTMPS preparation failed (${error.javaClass.simpleName}): $detail", error)
+            failAndKeepVisible("RTMPS setup failed: $detail")
         }
         return START_NOT_STICKY
     }
 
-    private fun stopPublishing() {
+    private fun releaseStreamResources() {
         try { stream?.stopStream() } catch (_: Exception) { }
         try { stream?.release() } catch (_: Exception) { }
         stream = null
         try { projection?.stop() } catch (_: Exception) { }
         projection = null
+    }
+
+    private fun failAndKeepVisible(reason: String) {
+        releaseStreamResources()
+        setStatus("Failed", reason)
+        updateNotification(reason)
+    }
+
+    private fun stopPublishing() {
+        releaseStreamResources()
+        setStatus("Stopped", "Streaming stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun setStatus(status: String, message: String) {
+        getSharedPreferences("streamer_settings", Context.MODE_PRIVATE).edit().putString("rtmp_status", status).putString("rtmp_message", message).apply()
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATUS, status).putExtra(EXTRA_MESSAGE, message))
     }
 
     private fun notification(message: String): Notification {
@@ -112,18 +132,12 @@ class RtmpStreamingService : Service(), ConnectChecker {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
     }
 
-    override fun onConnectionStarted(url: String) { updateNotification("RTMPS connection started") }
-    override fun onConnectionSuccess() { updateNotification("Live — connected to streaming server") }
+    override fun onConnectionStarted(url: String) { setStatus("Connecting", "RTMPS connection started"); updateNotification("RTMPS connection started") }
+    override fun onConnectionSuccess() { setStatus("Live", "Connected to streaming server. Your stream is live."); updateNotification("Live — connected to streaming server") }
     override fun onNewBitrate(bitrate: Long) { }
-    override fun onConnectionFailed(reason: String) {
-        updateNotification("Stream connection failed: $reason")
-        stopPublishing()
-    }
-    override fun onDisconnect() { updateNotification("Stream disconnected") }
-    override fun onAuthError() {
-        updateNotification("Stream authentication failed — check stream key")
-        stopPublishing()
-    }
+    override fun onConnectionFailed(reason: String) { Log.e(TAG, "RTMPS connection failed: $reason"); failAndKeepVisible("Connection failed: $reason") }
+    override fun onDisconnect() { setStatus("Failed", "Stream disconnected by the server or network."); updateNotification("Stream disconnected — check network") }
+    override fun onAuthError() { failAndKeepVisible("YouTube authentication failed. Check the stream key and ingest URL.") }
     override fun onAuthSuccess() { updateNotification("Stream authenticated") }
 
     override fun onDestroy() {
@@ -133,7 +147,11 @@ class RtmpStreamingService : Service(), ConnectChecker {
 
     companion object {
         const val ACTION_STOP = "com.oneplusstreamer.stream.STOP"
+        const val ACTION_STATUS = "com.oneplusstreamer.stream.STATUS"
+        const val EXTRA_STATUS = "status"
+        const val EXTRA_MESSAGE = "message"
         const val EXTRA_PROJECTION = "projection_result"
+        private const val TAG = "OPStreamerRTMPS"
         const val EXTRA_ENDPOINT = "rtmps_endpoint"
         private const val RESULT_OK = -1
         private const val NOTIFICATION_ID = 52
