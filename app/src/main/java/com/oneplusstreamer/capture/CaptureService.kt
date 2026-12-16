@@ -165,11 +165,10 @@ class CaptureService : Service() {
                     val event = UsageEvents.Event()
                     while (events.hasNextEvent()) {
                         events.getNextEvent(event)
-                        when (event.eventType) {
-                            UsageEvents.Event.MOVE_TO_FOREGROUND,
-                            UsageEvents.Event.ACTIVITY_RESUMED -> currentForeground = event.packageName
-                            UsageEvents.Event.MOVE_TO_BACKGROUND,
-                            UsageEvents.Event.ACTIVITY_PAUSED -> if (currentForeground == event.packageName) currentForeground = null
+                        if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                            currentForeground = event.packageName
+                        } else if (event.eventType == UsageEvents.Event.ACTIVITY_PAUSED) {
+                            if (currentForeground == event.packageName) currentForeground = null
                         }
                     }
                     cursor = now
@@ -181,7 +180,7 @@ class CaptureService : Service() {
                 } catch (_: Exception) {
                     targetInForeground = false
                 }
-                try { Thread.sleep(500L) } catch (_: InterruptedException) { break }
+                try { Thread.sleep(150L) } catch (_: InterruptedException) { break }
             }
         }.apply { name = "StreamerForegroundMonitor"; isDaemon = true; start() }
     }
@@ -220,7 +219,8 @@ class CaptureService : Service() {
             } else if (index >= 0) {
                 try {
                     val output = codec?.getOutputBuffer(index)
-                    if (output != null && info.size > 0 && recordLocal && muxerStarted && targetInForeground) {
+                    if (output != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                        recordLocal && muxerStarted && targetInForeground) {
                         val keyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                         if (awaitingKeyFrame && keyFrame) awaitingKeyFrame = false
                         if (!awaitingKeyFrame) {
