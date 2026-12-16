@@ -13,7 +13,7 @@ import android.os.IBinder
 import android.util.Log
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
-import com.pedro.encoder.input.sources.audio.MicrophoneSource
+import com.pedro.encoder.input.sources.audio.SilenceAudioSource
 import com.pedro.encoder.input.sources.video.NoVideoSource
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.generic.GenericStream
@@ -70,7 +70,7 @@ class RtmpStreamingService : Service(), ConnectChecker {
                 applicationContext,
                 this,
                 NoVideoSource(),
-                MicrophoneSource()
+                SilenceAudioSource()
             )
             stream = generic
             generic.getGlInterface().setForceRender(true, fps)
