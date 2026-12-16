@@ -76,8 +76,8 @@ private fun StreamerApp(activity: Activity) {
     var tab by remember { mutableStateOf(Tab.HOME) }
     var studioPage by remember { mutableStateOf("Capture") }
     var captureActive by remember { mutableStateOf(false) }
-    var rtmpStatus by remember { mutableStateOf(preferences.getString("rtmp_status", "Stopped") ?: "Stopped") }
-    var rtmpMessage by remember { mutableStateOf(preferences.getString("rtmp_message", "") ?: "") }
+    var rtmpStatus by remember { mutableStateOf(activity.getSharedPreferences("streamer_settings", Context.MODE_PRIVATE).getString("rtmp_status", "Stopped") ?: "Stopped") }
+    var rtmpMessage by remember { mutableStateOf(activity.getSharedPreferences("streamer_settings", Context.MODE_PRIVATE).getString("rtmp_message", "") ?: "") }
 
     DisposableEffect(activity) {
         val receiver = object : BroadcastReceiver() {
