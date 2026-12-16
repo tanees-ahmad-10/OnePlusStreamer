@@ -1,0 +1,6 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="#000000" />
+    <item android:gravity="center">
+        <bitmap android:src="@drawable/op_streamer_icon" android:gravity="center" />
+    </item>
+</layer-list>
