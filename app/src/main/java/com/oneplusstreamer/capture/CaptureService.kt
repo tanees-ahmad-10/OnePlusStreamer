@@ -100,12 +100,14 @@ class CaptureService : Service() {
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-            val targetLongEdge = when (requestedResolution) {
-                "480p" -> 854
-                "1080p" -> 1920
-                else -> 1280
+            // Treat the selected resolution as the short-edge target so portrait
+            // output is 480x~1067, 720x1600 or 1080x2400 on this 20:9 display.
+            val targetShortEdge = when (requestedResolution) {
+                "480p" -> 480
+                "1080p" -> 1080
+                else -> 720
             }
-            val scale = minOf(1f, targetLongEdge.toFloat() / maxOf(metrics.widthPixels, metrics.heightPixels).toFloat())
+            val scale = minOf(1f, targetShortEdge.toFloat() / minOf(metrics.widthPixels, metrics.heightPixels).toFloat())
             val width = ((metrics.widthPixels * scale).toInt() / 2 * 2).coerceAtLeast(2)
             val height = ((metrics.heightPixels * scale).toInt() / 2 * 2).coerceAtLeast(2)
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
@@ -114,7 +116,15 @@ class CaptureService : Service() {
                 setInteger(MediaFormat.KEY_FRAME_RATE, requestedFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
+            val encoderName = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .firstOrNull { info ->
+                    info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+                        try {
+                            val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+                            caps.areSizeAndRateSupported(width, height, requestedFps.toDouble())
+                        } catch (_: Exception) { false }
+                }?.name ?: throw IllegalStateException("No H.264 encoder supports ${width}x${height} at ${requestedFps} FPS")
+            codec = MediaCodec.createByCodecName(encoderName).also {
                 it.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 encoderSurface = it.createInputSurface()
                 it.start()
