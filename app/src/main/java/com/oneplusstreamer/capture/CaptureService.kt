@@ -78,8 +78,8 @@ class CaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE).orEmpty()
-        recordLocal = intent.getBooleanExtra(EXTRA_RECORD_LOCAL, false)
+        targetPackage = intent?.getStringExtra(EXTRA_TARGET_PACKAGE).orEmpty()
+        recordLocal = intent?.getBooleanExtra(EXTRA_RECORD_LOCAL, false) ?: false
         startCapture(data)
         return START_NOT_STICKY
     }
