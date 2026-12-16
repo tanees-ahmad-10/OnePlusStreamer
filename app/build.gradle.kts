@@ -34,5 +34,7 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    // RootEncoder provides Android screen-source encoding and RTMPS publishing over TLS.
+    implementation("com.github.pedroSG94.RootEncoder:library:2.8.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
